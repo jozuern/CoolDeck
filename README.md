@@ -11,9 +11,12 @@ This is a private project. It is not made, checked or supported by DeepCool, ASU
 
 ## What it does
 
-- **Radiator fans** by processor temperature, with a curve you can drag in the window.
+- **Radiator fans** by processor temperature.
 - **Pump** at a fixed speed, 60 to 100 %.
 - **Case fans** on the Linker's outputs EXFAN_1 and EXFAN_2, by the hotter of processor and graphics card.
+- **Four fan curves** you can drag in the window: radiator and case fans, each for normal use and for Quiet mode.
+- **Alarm** when the pump or a group of fans stands still, the pump turns too slowly, the cooler stops answering or the processor gets too hot. If nobody reacts to a pump that stands still, the PC is shut down.
+- **Log**: one line a minute with temperatures, power and speeds, as a CSV file per day.
 - **Light** connected to the Linker (pump and case fans): fixed, breathing, rainbow or off. The logo on the ASUS mainboard listed below gets the same colour.
 - **Cooler screen** (480 x 480): processor temperature, load, power and memory.
 - **Quiet and Performance mode**, chosen by the active Windows power plan.
@@ -61,7 +64,30 @@ While the DeepCool app runs, CoolDeck sends nothing to the cooler; the mainboard
 - With the processor at 85 °C or more, or without a temperature for 6 seconds, pump and all fans go to 100 %, in every mode.
 - With the graphics card at 85 °C or more the case fans go to 100 %. Without its temperature they run at 50 % or more.
 - On quitting, CoolDeck sets the pump to 100 %, the radiator fans to 85 % and the case fans to 60 %.
-- If the program crashes, a second process starts it again.
+- If the program crashes, or its cooling loop shows no sign of life for 30 seconds, a second process starts it again.
+
+## Alarm
+
+| What | When | What CoolDeck does besides the warning |
+|---|---|---|
+| Pump stands still | below 500 rpm for 8 seconds | all fans at 100 %; the pump then stays at 100 % until CoolDeck is started again |
+| Cooler does not answer | nothing from the Linker for 30 seconds | keeps trying to connect |
+| Processor too hot | 90 °C or more for 10 seconds | pump and fans are at 100 % by then |
+| Radiator fans stand still | below 250 rpm for 20 seconds | radiator fans at 60 % or more until CoolDeck is started again |
+| Pump too slow | below 2000 rpm for 60 seconds | pump at 100 % until CoolDeck is started again |
+| Case fans stand still | below 250 rpm for 20 seconds | nothing else |
+
+The warning is a message from Windows, a sound once a minute until you open the window, and a red picture on the cooler screen, also in Quiet mode or with the screen switched off. After you have opened the window, the last three only show there, until CoolDeck is started again. `CoolDeck.exe send alarm test` shows a warning for 10 seconds. Only the one for the processor also applies while the DeepCool app is in control.
+
+**If the pump stands still and nobody opens the window for 5 minutes, CoolDeck shuts the PC down.** Windows announces it one minute before and then closes all programs without asking; opening the window or `shutdown /a` stops it. `pump_shutdown=0` in the settings switches this off.
+
+Fans only count once they have turned at 500 rpm or more, so outputs with nothing connected give no alarm. That is noted in `CoolDeck.ini` as `fans_seen` and `case_fans_seen`; delete the line if you take the fans out. CoolDeck knows one speed for the radiator fans and the higher one of EXFAN_1 and EXFAN_2 for the case fans, so a single fan that fails among others is not noticed.
+
+This is a help, not a protection you can rely on: it only works while Windows and CoolDeck run.
+
+## Log
+
+The files are in `%LOCALAPPDATA%\CoolDeck\log`, one per day, and are deleted after 90 days. The button **Log** opens the folder. Besides the line a minute there is one for every change of state, for example an alarm or a restart. Columns are separated by semicolons.
 
 ## Settings
 
@@ -74,6 +100,10 @@ While the DeepCool app runs, CoolDeck sends nothing to the cooler; the mainboard
 | `case_fans` | `30:20 45:28 60:40 70:50 80:75 85:100` | case fans |
 | `quiet_case_fans` | `30:20 60:20 70:35 80:65 85:100` | case fans in Quiet mode |
 | `pump`, `quiet_pump` | `100`, `60` | pump in percent, 60 to 100 |
+| `pump_slow` | `2000` | alarm below this pump speed in rpm, 0 = off. The tested pump turns at about 2,800 rpm at 60 % and 3,300 at 100 % |
+| `pump_shutdown` | `5` | minutes until the PC is shut down when the pump stands still and nobody reacts, 0 = never |
+
+The button **Usual curve** sets the shown curve to its default and keeps yours as `fans_mine`, `quiet_fans_mine` and so on. Press the button again, now called **My curve**, to get it back.
 
 ## CasePower and your network
 
@@ -104,7 +134,7 @@ powercfg /setactive 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01
 
 ## Commands
 
-`CoolDeck.exe send ...` talks to the running program: `state`, `light fixed R G B`, `light breathing R G B`, `light rainbow`, `screen on`, `screen off`, `show`, `quit`.
+`CoolDeck.exe send ...` talks to the running program: `state`, `light fixed R G B`, `light breathing R G B`, `light rainbow`, `screen on`, `screen off`, `alarm`, `alarm test`, `show`, `quit`. `alarm` answers `ok` alone when nothing is wrong.
 
 ## Where the message formats come from
 
