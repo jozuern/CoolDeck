@@ -1,0 +1,119 @@
+# CoolDeck
+
+A small Windows app that controls DeepCool SPARTACUS cooling hardware in place of the DeepCool app: pump, fans, lights and the screen on the cooler. One C# file, no packages, no installer.
+
+![The window of CoolDeck](docs/window.png)
+
+> **Warning: this controls the pump and fans that cool your PC.**
+> It was written for one PC and has only been tested on the hardware listed below. Other models may use other messages. Use it at your own risk and watch your temperatures. There is no warranty (see [LICENSE](LICENSE)).
+
+This is a private project. It is not made, checked or supported by DeepCool, ASUS, MCHOSE or Shelly; their names belong to them.
+
+## What it does
+
+- **Radiator fans** by processor temperature, with a curve you can drag in the window.
+- **Pump** at a fixed speed, 60 to 100 %.
+- **Case fans** on the Linker's outputs EXFAN_1 and EXFAN_2, by the hotter of processor and graphics card.
+- **Light** connected to the Linker (pump and case fans): fixed, breathing, rainbow or off. The logo on the ASUS mainboard listed below gets the same colour.
+- **Cooler screen** (480 x 480): processor temperature, load, power and memory.
+- **Quiet and Performance mode**, chosen by the active Windows power plan.
+- **CasePower**, a second small program for the display of the CH690 Digital case: shows the PC's real power draw, measured by a Shelly plug, and temperature, load and fan speed of an NVIDIA graphics card.
+
+<img src="docs/screen.png" width="240" alt="The picture on the cooler screen">
+
+Both pictures come from `CoolDeck.exe preview`; the small graphs in them show sample data.
+
+## Tested hardware
+
+| Device | USB | Used for |
+|---|---|---|
+| DeepCool SPARTACUS (360/420 series), Linker | 3633:002D | pump, fans, light |
+| DeepCool SPARTACUS (360/420 series), screen | 3633:0027 | cooler screen |
+| DeepCool CH690 Digital | 3633:001B | case display (CasePower) |
+| ASUS ROG STRIX B850-F GAMING WIFI7 NEO | 0B05:1CD2 | logo light only |
+| MCHOSE MagDock (mouse dock) | 3837:1012 | goes dark in Quiet mode, then gets its own light back |
+| Shelly Plug S Gen3 | network | power draw (CasePower, only read) |
+
+Tested on one PC with one cooler of this series and an NVIDIA graphics card. Only the Linker is required; for the other devices CoolDeck just keeps looking.
+
+## Requirements
+
+- 64-bit Windows; tested only on Windows 11. The compiler and .NET Framework 4 are part of Windows.
+- **The DeepCool app has to stay installed** (in `C:\DeepCool`), but does not have to run. CoolDeck reads the temperatures from its Windows service "JZFS Sensor Bridge Service". Without that service pump and fans run at 100 %.
+- No admin rights and no driver of its own.
+- ASUS Armoury Crate must not run at the same time if you have the mainboard above.
+
+## Build and start
+
+```
+.\build.cmd
+.\CoolDeck.exe selftest | more
+.\CoolDeck.exe
+```
+
+`selftest` changes no settings on any device. It reports `WRONG` for hardware you don't have. To build again later, quit CoolDeck and CasePower first.
+
+While the DeepCool app runs, CoolDeck sends nothing to the cooler; the mainboard logo and the mouse dock are controlled all the same. The button **Take over from the DeepCool app** closes that app and makes CoolDeck start with Windows instead. The same button gives everything back. If the DeepCool app is not running, CoolDeck takes control as soon as it starts.
+
+## Safety rules in the code
+
+- The pump never runs below 60 %.
+- With the processor at 85 °C or more, or without a temperature for 6 seconds, pump and all fans go to 100 %, in every mode.
+- With the graphics card at 85 °C or more the case fans go to 100 %. Without its temperature they run at 50 % or more.
+- On quitting, CoolDeck sets the pump to 100 %, the radiator fans to 85 % and the case fans to 60 %.
+- If the program crashes, a second process starts it again.
+
+## Settings
+
+`CoolDeck.ini` next to the program, read at the start. All entries are optional; the window saves its own settings there too. Curves are `temperature:percent` pairs, 20 to 100 each; temperatures have to rise and percentages must not fall.
+
+| Entry | Default | Meaning |
+|---|---|---|
+| `fans` | `30:40 45:50 54:71 60:85 68:100` | radiator fans |
+| `quiet_fans` | `30:20 62:20 72:40 80:75 84:100` | radiator fans in Quiet mode |
+| `case_fans` | `30:20 45:28 60:40 70:50 80:75 85:100` | case fans |
+| `quiet_case_fans` | `30:20 60:20 70:35 80:65 85:100` | case fans in Quiet mode |
+| `pump`, `quiet_pump` | `100`, `60` | pump in percent, 60 to 100 |
+
+## CasePower and your network
+
+CoolDeck starts `CasePower.exe` if it is in the same folder. CasePower only reads from the plug and never switches it. While it knows no plug, or the plug does not answer, it searches your home network for one every 5 minutes (port 80 of all addresses that begin like yours). `CasePower.exe find` does that once by hand; with several plugs, write the right address into `CasePower.ini` as `plug=ADDRESS`.
+
+If you don't have this case, delete `CasePower.exe` or press **Turn the case display OFF** in CoolDeck.
+
+## Quiet and Performance mode
+
+CoolDeck follows two Windows power plans with fixed numbers. Quiet slows pump and fans and turns the lights and both displays off. Performance keeps the pump at 100 % and uses the usual fan curves; the speed comes from the power plan itself. With any other plan CoolDeck works as usual. The source comments mention "DeckTool", a private Stream Deck helper that makes these plans; it is not part of this repository. You can make them yourself in the Command Prompt:
+
+```
+rem Quiet: no processor boost, no sleep when idle
+powercfg /duplicatescheme SCHEME_BALANCED 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01
+powercfg /changename 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01 "Quiet"
+powercfg /setacvalueindex 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01 SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 0
+powercfg /setacvalueindex 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01 SUB_SLEEP STANDBYIDLE 0
+
+rem Performance: highest processor speed, no sleep when idle
+powercfg /duplicatescheme SCHEME_BALANCED 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b02
+powercfg /changename 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b02 "Performance"
+powercfg /setacvalueindex 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b02 SUB_PROCESSOR PROCTHROTTLEMIN 100
+powercfg /setacvalueindex 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b02 SUB_SLEEP STANDBYIDLE 0
+
+rem switch
+powercfg /setactive 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01
+```
+
+## Commands
+
+`CoolDeck.exe send ...` talks to the running program: `state`, `light fixed R G B`, `light breathing R G B`, `light rainbow`, `screen on`, `screen off`, `show`, `quit`.
+
+## Where the message formats come from
+
+- Linker and cooler screen: [Foresko/spartacus-control-center](https://github.com/Foresko/spartacus-control-center), which names gnumbix/deepcool-spartacus-cpp-lib as its own source. The Linker's message was compared with what the DeepCool app sends.
+- Case display: [Nortank12/deepcool-digital-linux](https://github.com/Nortank12/deepcool-digital-linux) (GPL-3.0).
+- Mainboard logo: [merge request 3726](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3726) of OpenRGB (GPL-2.0).
+- Mouse dock: [HyperBeats/mchose-lite](https://github.com/HyperBeats/mchose-lite) and [mansur54321/mchose-hub-rust](https://github.com/mansur54321/mchose-hub-rust) (both MIT).
+- Temperatures: found by examining DeepCool's sensor service, so that other programs can read them too.
+
+## License
+
+[GPL-3.0](LICENSE)
