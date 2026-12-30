@@ -15,7 +15,7 @@ This is a private project. It is not made, checked or supported by DeepCool, ASU
 - **Pump** at a fixed speed, 60 to 100 %.
 - **Case fans** on the Linker's outputs EXFAN_1 and EXFAN_2, by the hotter of processor and graphics card.
 - **Four fan curves** you can drag in the window: radiator and case fans, each for normal use and for Quiet mode.
-- **Alarm** when the pump or a group of fans stands still, the pump turns too slowly, the cooler stops answering or the processor gets too hot. If nobody reacts to a pump that stands still, the PC is shut down.
+- **Alarm** when the pump or a group of fans stands still, the pump turns too slowly, the cooler stops answering or the processor gets too hot without much load. If nobody reacts to a pump that stands still, the PC is shut down.
 - **Log**: one line a minute with temperatures, power and speeds, as a CSV file per day.
 - **Light** connected to the Linker (pump and case fans): fixed, breathing, rainbow or off. The logo on the ASUS mainboard listed below gets the same colour.
 - **Cooler screen** (480 x 480): processor temperature, load, power and memory.
@@ -72,10 +72,12 @@ While the DeepCool app runs, CoolDeck sends nothing to the cooler; the mainboard
 |---|---|---|
 | Pump stands still | below 500 rpm for 8 seconds | all fans at 100 %; the pump then stays at 100 % until CoolDeck is started again |
 | Cooler does not answer | nothing from the Linker for 30 seconds | keeps trying to connect |
-| Processor too hot | 90 °C or more for 10 seconds | pump and fans are at 100 % by then |
+| Processor too hot | 90 °C or more for 30 seconds while it uses less than 120 W | pump and fans are at 100 % by then |
 | Radiator fans stand still | below 250 rpm for 20 seconds | radiator fans at 60 % or more until CoolDeck is started again |
 | Pump too slow | below 2000 rpm for 60 seconds | pump at 100 % until CoolDeck is started again |
 | Case fans stand still | below 250 rpm for 20 seconds | nothing else |
+
+At 120 W or more a hot processor gives no warning: a Ryzen 7 9850X3D reaches 95 °C under a heavy load even with a healthy cooler, and slows itself down there. If its power can't be read, the temperature alone decides.
 
 The warning is a message from Windows, a sound once a minute until you open the window, and a red picture on the cooler screen, also in Quiet mode or with the screen switched off. After you have opened the window, the last three only show there, until CoolDeck is started again. `CoolDeck.exe send alarm test` shows a warning for 10 seconds. Only the one for the processor also applies while the DeepCool app is in control.
 

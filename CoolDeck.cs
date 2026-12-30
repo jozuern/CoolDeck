@@ -20,7 +20,7 @@
 // screen dark. Performance = pump at 100 %, the usual fan curve: a stronger one was louder and not faster (measured on 2026-12-25).
 // Settings in CoolDeck.ini, all optional: quiet_fans, case_fans and quiet_case_fans (like fans: temperature:percent), quiet_pump, pump_slow, pump_shutdown.
 //
-// Alarm (class Alarm): pump standing still for 8 seconds, no answer from the Linker for 30, processor at 90 °C or more for 10, radiator or case fans standing
+// Alarm (class Alarm): pump standing still for 8 seconds, no answer from the Linker for 30, processor at 90 °C or more for 30 while it uses less than 120 W, radiator or case fans standing
 // still for 20, or pump below pump_slow rpm for 60. Then there is a message from Windows, a sound every minute until the window is opened, a red cooler screen
 // (also in Quiet mode or when it is switched off) and a warning on the Stream Deck, whose plugin asks for it ("send alarm"). The last three are smaller faults:
 // once the window has been opened they only show there, until CoolDeck starts again. "send alarm test" shows an alarm for 10 seconds.
@@ -151,7 +151,9 @@ static class Sensors {
 // What is wrong with the cooling, if anything: "pump", "cooler" (the Linker does not answer), "hot", "fans" (the radiator's stand still), "slow" (the pump
 // turns too slowly), "case" (the case fans stand still), "test" or nothing. The most serious one counts.
 static class Alarm {
-    static readonly string[] Names = { "pump", "cooler", "hot", "fans", "slow", "case" }; static readonly int[] Seconds = { 8, 30, 10, 20, 60, 20 }; const int PumpStands = 500, FanStands = 250, TooHot = 90;     // rpm, rpm, °C
+    static readonly string[] Names = { "pump", "cooler", "hot", "fans", "slow", "case" }; static readonly int[] Seconds = { 8, 30, 30, 20, 60, 20 }; const int PumpStands = 500, FanStands = 250, TooHot = 90, HeavyLoad = 120;     // rpm, rpm, °C, W
+    // Hot only counts below HeavyLoad. At full load this processor may reach 95 °C, where it slows itself down: measured at 156 W with a healthy cooler and everything at 100 %.
+    // Below 120 W no minute was above 82 °C on average (25 to 30 December 2026). So 90 °C there for 30 seconds means that the heat does not get away, for example because the cooler sits loose.
     // Here the pump turns at 2800 rpm at 60 %, the slowest it is ever told to, and at 3300 at 100 %.
     public static int PumpSlow = 2000;
     static readonly double[] since = { -1, -1, -1, -1, -1, -1 }; static double last, turns = -1; static readonly Stopwatch clock = Stopwatch.StartNew(); static long testEnd; static volatile string found = "";
@@ -165,10 +167,10 @@ static class Alarm {
     // What still has to be reported: on the cooler screen, the Stream Deck and by sound. The window shows Now.
     public static string Loud { get { string n = Now; return n != "" && known.Contains(n) ? "" : n; } }
     // Once a second. ours: the DeepCool app is not in control; answers: the Linker has reported its speeds within the last seconds. A fault has to last, so a restart or waking up does not count.
-    // fans, cases: rpm, or -1 = there are none.
-    public static string Judge(double now, bool ours, bool answers, int rpm, bool fresh, double cpu, int fans = -1, int cases = -1) {
+    // fans, cases: rpm, or -1 = there are none. watts: what the processor uses, 0 = not known: then the temperature alone decides.
+    public static string Judge(double now, bool ours, bool answers, int rpm, bool fresh, double cpu, int fans = -1, int cases = -1, double watts = 0) {
         if (now - last > 20) for (int i = 0; i < since.Length; i++) since[i] = -1; last = now;      // the PC has slept in between
-        bool heard = ours && answers; bool[] bad = { heard && rpm < PumpStands, ours && !answers, fresh && cpu >= TooHot, heard && fans >= 0 && fans < FanStands, heard && rpm < PumpSlow, heard && cases >= 0 && cases < FanStands }; string worst = "";
+        bool heard = ours && answers; bool[] bad = { heard && rpm < PumpStands, ours && !answers, fresh && cpu >= TooHot && watts < HeavyLoad, heard && fans >= 0 && fans < FanStands, heard && rpm < PumpSlow, heard && cases >= 0 && cases < FanStands }; string worst = "";
         if (bad[0] || !heard) turns = -1; else if (turns < 0) turns = now;      // a pump that starts and stops counts as standing still until it has turned for 5 seconds without a break
         for (int i = since.Length - 1; i >= 0; i--) { if (!bad[i]) { if (i > 0 || turns < 0 || now - turns >= 5) since[i] = -1; } else if (since[i] < 0) since[i] = now; if (since[i] >= 0 && now - since[i] >= Seconds[i]) worst = Names[i]; }
         return worst;
@@ -183,7 +185,7 @@ static class Alarm {
     // FansWeak: the same for the radiator fans, with at least 60 %.
     public static volatile bool PumpWeak, FansWeak;
     public static void Look(bool ours, bool answers) {
-        string was = found; found = Judge(Ticks / 1000.0, ours, answers, Linker.PumpRpm, Sensors.Fresh, Sensors.Cpu, Fan(0, answers, Linker.FanRpm), Fan(1, answers, Linker.CaseRpm));
+        string was = found; found = Judge(Ticks / 1000.0, ours, answers, Linker.PumpRpm, Sensors.Fresh, Sensors.Cpu, Fan(0, answers, Linker.FanRpm), Fan(1, answers, Linker.CaseRpm), Sensors.CpuPower);
         if (found == "pump" || found == "slow") PumpWeak = true; if (found == "fans") FansWeak = true; if (found != was) Log.Note(found == "" ? "alarm over" : "ALARM: " + Text(found));
     }
     public static void Test() { Interlocked.Exchange(ref testEnd, Ticks + 10000); }
@@ -198,7 +200,7 @@ static class Alarm {
     public static int Minutes { get { return Config.Int("pump_shutdown", 5, 0, 60); } }
     public static string Text(string what) {
         return what == "pump" ? "The pump is not turning. All fans run at 100 %. Save your work and shut the PC down." + (Minutes > 0 ? " If nobody opens this window, that happens by itself after " + Minutes + " minutes." : "")
-            : what == "cooler" ? "The cooler has not answered for 30 seconds. CoolDeck can't control pump and fans." : what == "hot" ? "The processor is at " + Math.Round(Sensors.Cpu) + " °C" + (Linker.InControl ? ", although pump and fans run at 100 %." : ".")
+            : what == "cooler" ? "The cooler has not answered for 30 seconds. CoolDeck can't control pump and fans." : what == "hot" ? "The processor is at " + Math.Round(Sensors.Cpu) + " °C" + (Sensors.CpuPower > 0 ? " and only uses " + Math.Round(Sensors.CpuPower) + " W" : "") + (Linker.InControl ? ", although pump and fans run at 100 %." : ".") + " Check that the cooler sits firmly on it."
             : what == "fans" ? "The radiator fans are not turning. Check whether something blocks them, and their cable." : what == "slow" ? "The pump turns too slowly: " + Linker.PumpRpm + " rpm. It is set to 100 % until CoolDeck starts again."
             : what == "case" ? "The case fans are not turning. Check whether something blocks them, and the cable of the fan hub." : what == "test" ? "This is a test. Nothing is wrong." : "";
     }
@@ -728,7 +730,12 @@ static class Program {
         t("case fans: curves", Linker.CaseCurve.Count == 6 && Linker.QuietCaseCurve.Count == 5 && Linker.ParseCurve("60:90 50:10", Linker.UsualCase).Count == 6); t("case fans: the hotter one counts", cf(40, 70) == 50 && cf(70, 40) == 50); t("case fans: no graphics card temperature: 50 %", cf(40, 0) == 50);
         t("case fans: too hot or no temperature: 100 %", Linker.DecideCase(true, 40, 85) == 100 && Linker.DecideCase(true, 85, 40) == 100 && Linker.DecideCase(false, 40, 40) == 100); Mode.Now = "quiet"; t("case fans: quiet", cf(55, 40) == 20 && cf(55, 80) == 65); Mode.Now = "normal";
         Func<int, bool, bool, int, double, string> after = (secs, ours, answers, rpm, cpu) => { Alarm.Judge(0, false, false, 0, false, 0); string x = ""; for (int i = 0; i <= secs; i++) x = Alarm.Judge(i, ours, answers, rpm, true, cpu); return x; };
-        t("alarm: pump", after(7, true, true, 0, 50) == "" && after(8, true, true, 0, 50) == "pump" && after(60, true, true, 2800, 50) == ""); t("alarm: Linker silent", after(29, true, false, 2800, 50) == "" && after(30, true, false, 0, 50) == "cooler"); t("alarm: too hot", after(9, true, true, 2800, 90) == "" && after(10, true, true, 2800, 90) == "hot" && after(60, true, true, 2800, 89) == "");
+        t("alarm: pump", after(7, true, true, 0, 50) == "" && after(8, true, true, 0, 50) == "pump" && after(60, true, true, 2800, 50) == ""); t("alarm: Linker silent", after(29, true, false, 2800, 50) == "" && after(30, true, false, 0, 50) == "cooler"); t("alarm: too hot", after(29, true, true, 2800, 90) == "" && after(30, true, true, 2800, 90) == "hot" && after(60, true, true, 2800, 89) == "");
+        Func<int, double, double, string> hot = (secs, cpu, watts) => { Alarm.Judge(0, false, false, 0, false, 0); string x = ""; for (int i = 0; i <= secs; i++) x = Alarm.Judge(i, true, true, 3300, true, cpu, 2400, 2100, watts); return x; };
+        t("alarm: hot under a heavy load is normal", hot(900, 95, 156) == "" && hot(60, 95, 120) == ""); t("alarm: hot with little load", hot(29, 92, 119) == "" && hot(30, 92, 119) == "hot" && hot(30, 95, 40) == "hot"); t("alarm: hot without a power reading", hot(29, 95, 0) == "" && hot(30, 95, 0) == "hot" && hot(60, 89, 0) == "");
+        hot(60, 95, 156); string cooling = ""; for (int i = 61; i <= 90; i++) cooling += Alarm.Judge(i, true, true, 3300, true, 93, 2400, 2100, 60); t("alarm: the 30 seconds begin when the load ends", cooling == "" && Alarm.Judge(91, true, true, 3300, true, 93, 2400, 2100, 60) == "hot");
+        // 27 December 2026 from the log, 20:23 to 20:36: twelve minutes at 95 °C and 156 W, then at most 21 seconds at 90 °C or more in a minute with 107 W
+        hot(723, 95, 156); string test = ""; for (int i = 724; i <= 760; i++) test += Alarm.Judge(i, true, true, 3300, true, i <= 744 ? 95 : 80, 2400, 2100, 107); t("alarm: the heavy test of 27 December stays quiet", test == ""); Alarm.Judge(0, false, false, 0, false, 0);
         Alarm.Judge(0, false, false, 0, false, 0); Alarm.Judge(1, true, false, 0, true, 50); t("alarm: sleep does not count", Alarm.Judge(9000, true, false, 0, true, 50) == "" && Alarm.Judge(9019, true, false, 0, true, 50) == "" && Alarm.Judge(9031, true, false, 0, true, 50) == "cooler");
         t("alarm: pump counts before heat", after(60, true, true, 0, 95) == "pump"); t("alarm: not while the DeepCool app is in control", after(60, false, false, 0, 50) == ""); after(20, true, true, 0, 50); t("alarm: over when the pump turns", Alarm.Judge(21, true, true, 2800, true, 50) == "pump" && Alarm.Judge(26, true, true, 2800, true, 50) == "");
         Alarm.Judge(0, false, false, 0, false, 0); string stutter = ""; for (int i = 0; i < 12; i++) stutter = Alarm.Judge(i, true, true, i % 3 == 0 ? 0 : 900, true, 50); t("alarm: pump that starts and stops", stutter == "pump"); Alarm.Judge(0, false, false, 0, false, 0); for (int i = 0; i < 30; i++) if (Alarm.Judge(i, true, true, i == 3 ? 0 : 2800, true, 50) != "") stutter = "wrong"; t("alarm: a single wrong reading does not count", stutter == "pump"); Alarm.Judge(0, false, false, 0, false, 0);
