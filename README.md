@@ -20,6 +20,7 @@ This is a private project. It is not made, checked or supported by DeepCool, ASU
 - **Light** connected to the Linker (pump and case fans): fixed, breathing, rainbow or off. The logo on the ASUS mainboard listed below gets the same colour.
 - **Cooler screen** (480 x 480): processor temperature, load, power and memory.
 - **Quiet and Performance mode**, chosen by the active Windows power plan.
+- **Cooling before anyone signs in**, if you set it up (see below).
 - **CasePower**, a second small program for the display of the CH690 Digital case: shows the PC's real power draw, measured by a Shelly plug, and temperature, load and fan speed of an NVIDIA graphics card.
 
 <img src="docs/screen.png" width="240" alt="The picture on the cooler screen">
@@ -43,7 +44,7 @@ Tested on one PC with one cooler of this series and an NVIDIA graphics card. Onl
 
 - 64-bit Windows; tested only on Windows 11. The compiler and .NET Framework 4 are part of Windows.
 - **The DeepCool app has to stay installed** (in `C:\DeepCool`), but does not have to run. CoolDeck reads the temperatures from its Windows service "JZFS Sensor Bridge Service". Without that service pump and fans run at 100 %.
-- No admin rights and no driver of its own.
+- No driver of its own, and no admin rights except once for `autostart.ps1`, if you want to use it.
 - ASUS Armoury Crate must not run at the same time if you have the mainboard above.
 
 ## Build and start
@@ -54,9 +55,24 @@ Tested on one PC with one cooler of this series and an NVIDIA graphics card. Onl
 .\CoolDeck.exe
 ```
 
-`selftest` changes no settings on any device. It reports `WRONG` for hardware you don't have. To build again later, quit CoolDeck and CasePower first.
+`selftest` changes no settings on any device. It reports `WRONG` for hardware you don't have; a missing cooler screen is only a note. To build again later, quit CoolDeck and CasePower first.
 
 While the DeepCool app runs, CoolDeck sends nothing to the cooler; the mainboard logo and the mouse dock are controlled all the same. The button **Take over from the DeepCool app** closes that app and makes CoolDeck start with Windows instead. The same button gives everything back. If the DeepCool app is not running, CoolDeck takes control as soon as it starts.
+
+## Cooling before anyone signs in
+
+CoolDeck usually starts when you sign in. After a power cut, for example, the PC can run for a long time before that. `autostart.ps1` makes a Windows task that starts the cooling together with the PC:
+
+```
+pwsh -File autostart.ps1
+pwsh -File autostart.ps1 -Remove
+```
+
+The second line takes the task away again. Both ask for admin rights; the task itself runs as you, with your usual rights and without a saved password. It needs CoolDeck to start with Windows as well (**Take over from the DeepCool app**), otherwise it ends at once.
+
+Until you sign in there is only the cooling, the log and the shutdown when the pump stands still. The window, the warnings, the cooler screen, the case display, the mainboard logo and the mouse dock need someone who is signed in. Then the usual CoolDeck takes over. Until DeepCool's service gives the first temperature, for up to 30 seconds, the cooler runs as it does without any program.
+
+The task and the change to the usual CoolDeck were tested while someone was signed in. A real start of the PC without signing in and the shutdown in this mode have not been tested yet. The script was only used with PowerShell 7.
 
 ## Safety rules in the code
 
@@ -136,7 +152,9 @@ powercfg /setactive 6f0c9a52-3b1e-4d0a-9d55-1f2a7c8e4b01
 
 ## Commands
 
-`CoolDeck.exe send ...` talks to the running program: `state`, `light fixed R G B`, `light breathing R G B`, `light rainbow`, `screen on`, `screen off`, `alarm`, `alarm test`, `show`, `quit`. `alarm` answers `ok` alone when nothing is wrong.
+`CoolDeck.exe send ...` talks to the running program: `state`, `light fixed R G B`, `light breathing R G B`, `light rainbow`, `screen on`, `screen off`, `screen reset`, `alarm`, `alarm test`, `show`, `quit`. `alarm` answers `ok` alone when nothing is wrong.
+
+`screen reset` starts the picture on the cooler screen anew, in case the screen is stuck at its logo. CoolDeck also does that after waking up from sleep. It has not solved a real case yet: the one time it was needed, the DeepCool app got no picture either.
 
 ## Where the message formats come from
 

@@ -1,7 +1,8 @@
 // CoolDeck - our own app for the DeepCool devices in this PC, in place of the DeepCool app.
 //   CoolDeck               open the window (starts the background part if needed)
 //   CoolDeck run           background only, with a tray icon (this is what starts with Windows)
-//   CoolDeck send COMMAND  tell the running CoolDeck: light fixed R G B | light breathing R G B | light rainbow | screen on | screen off | alarm | alarm test | state | show | quit
+//   CoolDeck early         the cooling alone, without window and icon, until someone signs in (class Early). A Windows task starts it with the PC, see autostart.ps1
+//   CoolDeck send COMMAND  tell the running CoolDeck: light fixed R G B | light breathing R G B | light rainbow | screen on | screen off | screen reset | alarm | alarm test | state | show | quit
 //   CoolDeck selftest      checks that send nothing to any device      CoolDeck preview FILE.png   the cooler screen as a picture, alarm-preview FILE.png pump   the alarm
 //
 // Devices
@@ -44,6 +45,8 @@ using System.IO;
 using System.IO.Pipes;
 using System.Media;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -436,6 +439,11 @@ static class Dock {
 static class Panel480 {
     static readonly Guid Door = new Guid("1D4B2365-4749-48EA-B38A-7C6FDDDD7E26");
     static IntPtr device = Usb.Bad, usb = IntPtr.Zero; static volatile bool ending; static int wishBrightness = -1; static bool dark; static List<byte[]> black; public static string State = "starting"; public static int Turn;
+    // The screen falls back to its logo when it gets no usable pictures for about 15 seconds, and then goes on taking pictures without showing them. It does not say so, so this can't be
+    // noticed here: "send screen reset" and waking up from sleep leave picture mode properly and start it again.
+    static volatile bool again; public static void Reset() { again = true; }
+    static void Leave() { if (usb != IntPtr.Zero) try { Put(2, Finish()); Put(4, Command(5, 0)); Hear(); Thread.Sleep(300); } catch (Exception) { } Close(); }
+    static readonly ManualResetEvent gone = new ManualResetEvent(false);
     static void Close() { if (usb != IntPtr.Zero) { Usb.WinUsb_Free(usb); usb = IntPtr.Zero; } if (device != Usb.Bad) { Usb.CloseHandle(device); device = Usb.Bad; } }
     static void Put(byte pipe, byte[] b) { int n; if (!Usb.WinUsb_WritePipe(usb, pipe, b, b.Length, out n, IntPtr.Zero) || n != b.Length) throw new IOException("Cooler screen: error " + Marshal.GetLastWin32Error()); }
     public static byte[] Command(byte what, params byte[] values) { byte[] b = new byte[46]; b[0] = 0xAA; b[1] = 0x2E; b[2] = what; values.CopyTo(b, 3); int sum = 0; for (int i = 0; i < 44; i++) sum += b[i]; b[44] = (byte)sum; b[45] = (byte)(sum >> 8); return b; }
@@ -469,9 +477,10 @@ static class Panel480 {
     static void Darken(bool on) { if (on == dark) return; Put(4, Command(4, 1, on ? (byte)0 : Shine)); dark = on; Config.Set("dark", on ? "yes" : "no"); }
     static List<byte[]> Black() { if (black == null) using (var b = new Bitmap(480, 480)) { using (Graphics g = Graphics.FromImage(b)) g.Clear(Color.Black); black = Picture(Jpeg(b)); } return black; }
     public static void Loop() {
-        dark = Config.Get("dark", "no") == "yes";
+        dark = Config.Get("dark", "no") == "yes"; SystemEvents.PowerModeChanged += (s, e) => { if (e.Mode == PowerModes.Resume) Reset(); };
         while (!ending) {
             try {
+                if (again) { again = false; Leave(); }
                 if (Usb.DeepCool) { Close(); State = "used by the DeepCool app"; }
                 else if (Open()) {
                     // brightness and direction are stored in the screen itself: only sent when changed
@@ -485,10 +494,12 @@ static class Panel480 {
             Thread.Sleep(1000);
         }
         try { if (usb != IntPtr.Zero) Darken(false); } catch (Exception) { }     // whoever uses the screen next should not find it dark
-        Close();
+        Close(); gone.Set();
     }
     public static void Brightness(int percent) { Interlocked.Exchange(ref wishBrightness, Math.Max(5, Math.Min(100, percent))); }
     public static void End() { ending = true; }
+    // Lets the picture on its way arrive in full: half a picture can leave the screen at its logo.
+    public static void Wait() { gone.WaitOne(1000); }
 }
 
 // What the cooler screen shows: processor temperature big, below it processor load, processor power and memory in use with the last minute.
@@ -614,7 +625,10 @@ class Form1 : Form {
     void LookAtAlarm() {
         string now = Alarm.Loud; if (now != alarm) { alarm = now; heardIt = false; nextSound = Alarm.Ticks; if (now != "") tray.ShowBalloonTip(20000, "CoolDeck: check the cooling", Alarm.Text(now), ToolTipIcon.Error); }
         if (now != "" && !heardIt && Alarm.Ticks >= nextSound) { nextSound = Alarm.Ticks + 60000; var t = new Thread(Alarm.Sound); t.IsBackground = true; t.Start(); }
-        string leave = Alarm.Leave(Alarm.Ticks / 1000.0, now, heardIt, Alarm.Minutes); if (leave == "go") { Log.Note("nobody has reacted to the pump alarm: shutting down"); Shutdown("/s /t 60 /c \"CoolDeck: the pump is not turning. The PC shuts down in one minute. To stop this, open CoolDeck or press Cancel on the Stream Deck.\""); }
+        GoOrStay(now, heardIt);
+    }
+    public static void GoOrStay(string now, bool answered) {
+        string leave = Alarm.Leave(Alarm.Ticks / 1000.0, now, answered, Alarm.Minutes); if (leave == "go") { Log.Note("nobody has reacted to the pump alarm: shutting down"); Shutdown("/s /t 60 /c \"CoolDeck: the pump is not turning. The PC shuts down in one minute. To stop this, open CoolDeck or press Cancel on the Stream Deck.\""); }
         else if (leave == "stay") { Log.Note("shutdown called off"); Shutdown("/a"); }
     }
     static void Shutdown(string how) { try { using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), how) { UseShellExecute = false, CreateNoWindow = true })) { } } catch (Exception e) { Log.Note("shutdown " + how.Substring(0, 2) + ": " + e.Message); } }
@@ -659,6 +673,42 @@ class Form1 : Form {
     public Bitmap Shot() { shot = true; Make(this); Refill(); var b = new Bitmap(ClientSize.Width, ClientSize.Height); using (Graphics g = Graphics.FromImage(b)) g.Clear(BackColor); foreach (Control c in Controls) c.DrawToBitmap(b, c.Bounds); return b; }
 }
 
+// Before anyone has signed in, for example after a power cut: a Windows task starts "CoolDeck early" together with the PC, in the session of the services. It does the cooling, the log and the
+// shutdown after a pump alarm; window, messages, cooler screen and the other lights need someone signed in. Windows only keeps names apart within one session, hence "Global": the usual CoolDeck
+// signals TakeOver as long as it runs, and waits until the early one has let go of Cooling. So there are never two that send.
+static class Early {
+    static EventWaitHandle takeOver;      // kept until the program ends: the signal is gone with its last owner
+    static EventWaitHandle Signal() {
+        var who = new EventWaitHandleSecurity(); who.AddAccessRule(new EventWaitHandleAccessRule(WindowsIdentity.GetCurrent().User, EventWaitHandleRights.FullControl, AccessControlType.Allow)); bool made;
+        return new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\CoolDeck.TakeOver", out made, who);
+    }
+    static Mutex Cooling() {
+        var who = new MutexSecurity(); who.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow)); bool made;
+        return new Mutex(false, @"Global\CoolDeck.Cooling", out made, who);
+    }
+    static bool Get(Mutex m, int ms) { try { return m.WaitOne(ms); } catch (AbandonedMutexException) { return true; } }      // its owner crashed: it is ours now
+    // The usual CoolDeck, right before it starts to send. Whatever goes wrong here, it goes on: two that send the same are better than none.
+    public static void End() {
+        try { takeOver = Signal(); takeOver.Set(); using (Mutex m = Cooling()) { if (Get(m, 10000)) m.ReleaseMutex(); else Log.Note("the early CoolDeck does not end"); } }
+        catch (Exception e) { Log.Note("early CoolDeck: " + e.Message); }
+    }
+    public static int Work() {
+        using (Mutex m = Cooling()) {
+            if (!Get(m, 0)) return Program.Busy;
+            try {
+                // in this order: whoever signals from now on finds the lock taken and waits
+                takeOver = Signal(); if (takeOver.WaitOne(0)) return 0; Mode.Look(); if (!Form1.StartsWithWindows) { Log.Note("not started early: CoolDeck does not start with Windows"); return 0; }
+                Log.Note("CoolDeck started before anyone has signed in"); Linker.Load(); Usb.DeepCoolRuns(); Program.Back(Sensors.Loop);
+                // The sensor service may start later than this. Until then the cooler runs as it does on its own, instead of everything at 100 % for some seconds after every start.
+                for (int i = 0; i < 30 && !Sensors.Fresh; i++) { Program.Alive.Set(); if (takeOver.WaitOne(1000)) { Log.Note("handed over before the first reading"); return 0; } }
+                Program.Back(Linker.Loop); Program.Back(Log.Loop);
+                while (!takeOver.WaitOne(1000)) Form1.GoOrStay(Alarm.Loud, false);
+                Linker.End(); Log.Note("handed over to the signed-in user's CoolDeck"); return 0;
+            } finally { Log.End(); m.ReleaseMutex(); }
+        }
+    }
+}
+
 static class Program {
     static readonly string Exe = Application.ExecutablePath; static Form1 form; public static readonly EventWaitHandle Alive = new EventWaitHandle(false, EventResetMode.AutoReset, "CoolDeck.Alive");
     static string Send(string line, int ms) { using (var p = new NamedPipeClientStream(".", "CoolDeck", PipeDirection.InOut)) { p.Connect(ms); var w = new StreamWriter(p) { AutoFlush = true }; w.WriteLine(line); return new StreamReader(p).ReadLine() ?? ""; } }
@@ -670,6 +720,7 @@ static class Program {
         }
         if (w[0] == "state") return "ok " + Linker.State + "; cpu " + Sensors.Cpu.ToString("0.0", CultureInfo.InvariantCulture) + " fresh " + Sensors.Fresh + "; pump " + Linker.PumpDuty + " % " + Linker.PumpRpm + " rpm; fans " + Linker.FanDuty + " % " + Linker.FanRpm + " rpm; case fans " + Linker.CaseDuty + " % " + Linker.CaseRpm + " rpm; gpu " + Sensors.Gpu.ToString("0.0", CultureInfo.InvariantCulture) + "; light " + Linker.Effect + " " + string.Join(" ", Linker.Color) + "; screen " + Panel480.State + "; mainboard " + Board.State + "; dock " + Dock.State + "; mode " + Mode.Now + "; alarm " + (Alarm.On ? Alarm.Now : "none");
         if (w[0] == "screen" && w.Length == 2 && (w[1] == "on" || w[1] == "off")) { Panel480.Wanted = w[1] == "on"; return "ok"; }
+        if (w[0] == "screen" && w.Length == 2 && w[1] == "reset") { Panel480.Reset(); return "ok"; }
         if (w[0] == "screen") return "ok " + Panel480.State + "; pipes " + Panel480.Pipes + "heard " + Panel480.Heard;
         if (w[0] == "alarm") { if (w.Length == 2 && w[1] == "test") Alarm.Test(); string a = Alarm.Loud; return a == "" ? "ok" : "ok " + a + " " + Alarm.Text(a); }
         if (w[0] == "show") { form.BeginInvoke(new Action(form.Open)); return "ok"; }
@@ -677,29 +728,29 @@ static class Program {
         return "error unknown command";
     }
     static void Serve() { for (;;) try { using (var p = new NamedPipeServerStream("CoolDeck", PipeDirection.InOut, 1)) { p.WaitForConnection(); string l = new StreamReader(p).ReadLine(); var w = new StreamWriter(p) { AutoFlush = true }; w.WriteLine(l == null ? "" : Do(l)); p.WaitForPipeDrain(); } } catch (Exception) { Thread.Sleep(100); } }
-    static void Back(ThreadStart t) { var x = new Thread(t); x.IsBackground = true; x.Start(); }
+    public static void Back(ThreadStart t) { var x = new Thread(t); x.IsBackground = true; x.Start(); }
     static void Work() {
         bool first; using (var one = new Mutex(true, "CoolDeck.Work", out first)) {
             if (!first) { Environment.ExitCode = Busy; return; } Mode.Look(); Log.Note("CoolDeck started");
             // An error in the window is noted and the program goes on. Windows' own message has a button that would end it as if by "Quit".
             string error = ""; Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); Application.ThreadException += (s, e) => { if (e.Exception.Message != error) Log.Note("window: " + (error = e.Exception.Message)); };
-            try { if (Config.Get("ended", "") != "") Config.Set("ended", ""); } catch (Exception) { } Linker.Load(); Panel480.Turn = Config.Int("turn", 0, 0, 3); form = new Form1(); Usb.DeepCoolRuns(); Back(Sensors.Loop); Thread.Sleep(1500); Back(Linker.Loop); Back(Panel480.Loop); Back(Board.Loop); Back(Dock.Loop); Back(Log.Loop); Back(Serve);
+            try { if (Config.Get("ended", "") != "") Config.Set("ended", ""); } catch (Exception) { } Linker.Load(); Panel480.Turn = Config.Int("turn", 0, 0, 3); form = new Form1(); Usb.DeepCoolRuns(); Back(Sensors.Loop); Thread.Sleep(1500); Early.End(); Back(Linker.Loop); Back(Panel480.Loop); Back(Board.Loop); Back(Dock.Loop); Back(Log.Loop); Back(Serve);
             Application.Run(form); End(false);
         }
     }
     // "ended" in CoolDeck.ini tells the Stream Deck that this was on purpose, so it does not warn. Windows shutting down is not on purpose: CoolDeck has to be there again after the next start,
     // unless it does not start with Windows, because the cooler was given back to the DeepCool app.
-    static int over; public static void End(bool onPurpose) { if (Interlocked.Exchange(ref over, 1) == 1) return; Panel480.End(); Board.End(); Dock.End(); Linker.End(); if (onPurpose || !Form1.StartsWithWindows) try { Config.Set("ended", "yes"); } catch (Exception) { } Log.Note("CoolDeck ended"); Log.End(); }
-    const int Busy = 3, Look = 5000, Silent = 6;      // exit code when another one is still working; how often the watcher looks, and how often in a row it may find no sign of life
+    static int over; public static void End(bool onPurpose) { if (Interlocked.Exchange(ref over, 1) == 1) return; Panel480.End(); Board.End(); Dock.End(); Linker.End(); Panel480.Wait(); if (onPurpose || !Form1.StartsWithWindows) try { Config.Set("ended", "yes"); } catch (Exception) { } Log.Note("CoolDeck ended"); Log.End(); }
+    public const int Busy = 3; const int Look = 5000, Silent = 6;      // exit code when another one is still working; how often the watcher looks, and how often in a row it may find no sign of life
     // The watcher: starts the working process again if it ends in any way other than "Quit", or if its cooling loop has shown no sign of life for 30 seconds.
     // It counts its own looks and not the time, so that sleep mode does not count as silence.
-    static void Watch() {
-        bool first; using (var one = new Mutex(true, "CoolDeck.Watch", out first)) {
-            if (!first) return; int quick = 0;
+    static void Watch(string name = "CoolDeck.Watch", string work = "work") {
+        bool first; using (var one = new Mutex(true, name, out first)) {
+            if (!first) return; int quick = 0; bool closing = false;
             for (;;) {
                 int code = -1; bool ended = false; var lived = Stopwatch.StartNew();
                 try {
-                    using (Process p = Process.Start(new ProcessStartInfo(Exe, "work") { UseShellExecute = false })) {
+                    using (Process p = Process.Start(new ProcessStartInfo(Exe, work) { UseShellExecute = false })) {
                         int silent = 0;
                         while (!(ended = p.WaitForExit(Look))) {
                             silent = Alive.WaitOne(0) ? 0 : silent + 1; if (silent < Silent) continue;
@@ -708,10 +759,16 @@ static class Program {
                         if (ended) code = p.ExitCode;
                     }
                 } catch (Exception e) { Tell("CoolDeck could not be started: " + e.Message); }      // the watcher itself must never end because of this
-                if (ended && code == 0) return; if (ended && code != Busy) Tell("CoolDeck crashed (" + code + "): started again");
+                if (ended && code == 0) return; if (lived.ElapsedMilliseconds >= 60000) closing = false; string why = ended ? Why(code, ref closing) : null; if (why != null) Tell(why);
                 quick = lived.ElapsedMilliseconds < 60000 ? quick + 1 : 0; Thread.Sleep(code == Busy ? 10000 : Math.Min(10000, 1000 + quick * 1000));      // at once, but not every second for hours if it can't start at all
             }
         }
+    }
+    // What the log says about a working process that has ended, null = nothing. When Windows shuts down or signs out, it ends the process with the first of these two codes, and a new one can't start
+    // any more (the second). That is no crash and is noted once. The watcher goes on trying all the same: should Windows stay after all, the cooling is controlled again.
+    static string Why(int code, ref bool closing) {
+        if (code == 0 || code == Busy) return null; if (code != 0x40010004 && code != unchecked((int)0xC000026B)) return "CoolDeck crashed (" + code + "): started again";
+        if (closing) return null; closing = true; return "Windows is shutting down or signing out";
     }
     static void Tell(string what) { try { Mode.Look(); } catch (Exception) { } Log.Note(what); }
     static string Hex(byte[] b, int n) { return BitConverter.ToString(b, 0, n).Replace("-", " "); }
@@ -761,7 +818,8 @@ static class Program {
         byte[] k = Panel480.Command(5, 1); t("screen command", k.Length == 46 && k[44] == 0xDE && k[45] == 0); byte[] j; using (Bitmap b = Face.Draw()) j = Panel480.Jpeg(b); var l = Panel480.Picture(j); bool plain = false; for (int i = 0; i < j.Length - 1; i++) if (j[i] == 0xFF && j[i + 1] == 0xC0) plain = true;
         var back = new MemoryStream(); for (int i = 1; i < l.Count - 1; i++) back.Write(l[i], 7, 505); byte[] r = back.ToArray(); bool same = true; for (int i = 0; i < j.Length; i++) same &= r[i] == j[i]; t("picture: " + j.Length + " bytes, " + l.Count + " packets, baseline " + plain, plain && same);
         try { using (var s = Sensors.Connect()) { string a = Sensors.Ask(s, 1, "GET_SENSOR_SNAPSHOT"); bool good = Sensors.Read(a); t("temperatures: cpu " + Sensors.Cpu + " " + Sensors.CpuLoad + " %, " + Sensors.CpuPower + " W, memory " + Sensors.Ram + " %, gpu " + Sensors.Gpu + " " + Sensors.GpuLoad + " %", good && Sensors.Fresh && Sensors.CpuPower > 0 && Sensors.Ram > 0); Thread.Sleep(6500); t("frozen values count as old", Sensors.Read(a) && !Sensors.Fresh); Sensors.Read(Sensors.Ask(s, 2, "GET_SENSOR_SNAPSHOT")); t("fresh again", Sensors.Fresh); } } catch (Exception e) { t("sensor service: " + e.Message, false); }
-        t("Linker found", FindHid("vid_3633&pid_002d")); t("cooler screen found", Usb.Find(new Guid("1D4B2365-4749-48EA-B38A-7C6FDDDD7E26"), "vid_3633&pid_0027") != null); return o.ToString();
+        bool off = false; string w1 = Why(1073807364, ref off), w2 = Why(-1073741205, ref off), w3 = Why(-1, ref off); t("watcher: a shutdown is no crash, noted once", w1 == "Windows is shutting down or signing out" && w2 == null && w3 == "CoolDeck crashed (-1): started again" && Why(0, ref off) == null && Why(Busy, ref off) == null);
+        t("Linker found", FindHid("vid_3633&pid_002d")); o.AppendLine(Usb.Find(new Guid("1D4B2365-4749-48EA-B38A-7C6FDDDD7E26"), "vid_3633&pid_0027") != null ? "ok    cooler screen found" : "note  cooler screen not found"); return o.ToString();      // the cooling works without it
     }
     static bool FindHid(string ids) { Guid g; Usb.HidD_GetHidGuid(out g); return Usb.Find(g, ids) != null; }
     [STAThread] static int Main(string[] a) {
@@ -769,8 +827,9 @@ static class Program {
         try {
             if (what == "work" || what.EndsWith("preview") || what == "selftest") Config.Load();      // the watcher needs none, so nothing about them can stop it
             switch (what) {
-                case "work": Work(); return Environment.ExitCode;
+                case "work": if (a.Length > 1 && a[1] == "early") return Early.Work(); Work(); return Environment.ExitCode;
                 case "run": Watch(); break;
+                case "early": Watch("CoolDeck.EarlyWatch", "work early"); break;
                 case "send": { string r = Send(string.Join(" ", a, 1, a.Length - 1), 2000); Console.Out.Write(r); Console.Out.Flush(); return r.StartsWith("ok") ? 0 : 1; }
                 case "selftest": { string r = SelfTest(); Console.Out.Write(r); Console.Out.Flush(); return r.Contains("WRONG") ? 1 : 0; }
                 case "alarm-preview": using (Bitmap b = Face.Warn(a[2], true)) b.Save(a[1], ImageFormat.Png); break;
